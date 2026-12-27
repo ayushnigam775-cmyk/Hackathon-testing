@@ -1,0 +1,51 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+credentials*.json
+*service-account*.json
+secrets/
+
+# Virtual environments & Python artifacts
+venv/
+.venv/
+env/
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Node & frontend build output
+node_modules/
+dist/
+.vite/
+*.local
+
+# Local databases
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Private uploaded evidence & generated reports
+uploads/
+backend/uploads/
+reports/
+backend/reports/
+
+# Archives & embedded repository
+shared.zip
+Jobshield-Ai/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
