@@ -850,16 +850,196 @@ export function ActivityPage({ cases, summaries, selectedCaseId, detail, onSelec
   );
 }
 
-export function SettingsPage({ backendUrl, health, onRefresh, loading }) {
+export function SettingsPage({ backendUrl, health, aiStatus, onRefresh, loading }) {
   return (
     <div className="page-stack">
       <SectionHeading eyebrow="WORKSPACE CONFIGURATION" title="Settings & system status" detail="This demo has no user accounts or profile service. These are the backend connection and evidence-processing settings actually available to the frontend." action={<button className="button button-quiet" onClick={onRefresh} disabled={loading}><Icon name="refresh" size={16} /> Check connection</button>} />
       <div className="settings-grid">
         <Panel className="settings-card"><div className="settings-card-head"><span className="settings-icon"><Icon name="shield" size={19} /></span><div><p className="eyebrow">API CONNECTION</p><h3>JobShield backend</h3></div></div><div className="settings-line"><span>Base URL</span><code>{backendUrl}</code></div><div className="settings-line"><span>Health status</span><Badge tone={health.status === "healthy" ? "emerald" : health.status === "checking" ? "amber" : "red"} dot>{health.status === "healthy" ? "Connected" : health.status === "checking" ? "Checking" : "Unavailable"}</Badge></div><div className="settings-line"><span>API response</span><span>{health.message || "No health response"}</span></div><p className="settings-note">Configure a different address with <code>VITE_API_BASE_URL</code> before starting Vite.</p></Panel>
         <Panel className="settings-card"><div className="settings-card-head"><span className="settings-icon amber"><Icon name="file" size={19} /></span><div><p className="eyebrow">SUPPORTED EVIDENCE</p><h3>Input capabilities</h3></div></div><ul className="settings-list"><li><Badge tone="emerald">Available</Badge><span>Pasted text and deterministic claim extraction</span></li><li><Badge tone="emerald">Available</Badge><span>PDF, TXT, PNG, JPG, DOCX storage with SHA-256</span></li><li><Badge tone="emerald">Available</Badge><span>WhatsApp TXT import route</span></li><li><Badge tone="neutral">Pending</Badge><span>OCR / PDF / image / DOCX text extraction</span></li><li><Badge tone="neutral">Pending</Badge><span>URL submission and automatic link inspection</span></li></ul></Panel>
-        <Panel className="settings-card"><div className="settings-card-head"><span className="settings-icon violet"><Icon name="lock" size={19} /></span><div><p className="eyebrow">CLOUD PROCESSING</p><h3>Optional Gemini extraction</h3></div></div><p className="settings-copy">Gemini is called only from an explicit evidence-level action. The backend reads <code>GEMINI_API_KEY</code>; no key is sent to or stored in this frontend.</p><div className="security-callout"><Icon name="warning" size={17} /><span>Evidence text is sent unmasked to Google when you consent. Use only material you are authorized to share; sanitize personal details first.</span></div><p className="settings-note">Model suggestions are validated, source-quote checked and saved as draft claims. Deterministic extraction remains available without Gemini configuration.</p></Panel>
+        <Panel className="settings-card"><div className="settings-card-head"><span className="settings-icon violet"><Icon name="lock" size={19} /></span><div><p className="eyebrow">CLOUD PROCESSING</p><h3>Optional Gemini features</h3></div></div><div className="settings-line"><span>Provider</span><Badge tone={aiStatus?.configured ? "emerald" : "neutral"} dot>{aiStatus?.configured ? "Configured" : "Not configured"}</Badge></div><div className="settings-line"><span>Generation model</span><code>{aiStatus?.model || "Unavailable"}</code></div><div className="settings-line"><span>Embedding model</span><code>{aiStatus?.embedding_model || "Unavailable"}</code></div>{(aiStatus?.configuration_error || aiStatus?.status_error) && <div className="security-callout neutral"><Icon name="warning" size={17} /><span>{aiStatus.configuration_error || aiStatus.status_error}</span></div>}<p className="settings-copy">The backend reads <code>GEMINI_API_KEY</code>; no key is sent to or stored in this frontend. Every extraction, embedding, or assistant request requires a separate explicit consent action.</p><div className="security-callout"><Icon name="warning" size={17} /><span>When you consent, the selected evidence text and/or question is sent unmasked to Google. Use only material you are authorized to share; sanitize personal details first.</span></div><p className="settings-note">Model outputs remain suggestions. The assistant checks exact source quotations; that check does not prove every generated statement is supported.</p></Panel>
         <Panel className="settings-card"><div className="settings-card-head"><span className="settings-icon"><Icon name="user" size={19} /></span><div><p className="eyebrow">IDENTITY</p><h3>Local demo workspace</h3></div></div><p className="settings-copy">No authentication, user profile, role permissions or multi-user isolation are exposed by the current backend.</p><div className="security-callout neutral"><Icon name="lock" size={17} /><span>Do not use this local demo to store other people's sensitive evidence without an approved security and privacy setup.</span></div></Panel>
       </div>
+    </div>
+  );
+}
+
+export function AssistantPage({
+  caseRecord,
+  messages,
+  loading,
+  historyError,
+  busy,
+  indexing,
+  indexResult,
+  providerStatus,
+  onIndex,
+  onSend,
+  onOpenSource,
+}) {
+  const [question, setQuestion] = useState("");
+  const [cloudConsent, setCloudConsent] = useState(false);
+
+  async function submitQuestion(event) {
+    event.preventDefault();
+    if (!question.trim()) return;
+    const succeeded = await onSend(question.trim(), cloudConsent);
+    if (succeeded) setQuestion("");
+  }
+
+  if (!caseRecord) {
+    return <EmptyState icon="cases" title="Select a case first" detail="The assistant can retrieve evidence and history only from one selected case." />;
+  }
+
+  return (
+    <div className="page-stack">
+      <SectionHeading
+        eyebrow={`CASE-SCOPED RETRIEVAL · C-${caseRecord.id}`}
+        title="Case evidence assistant"
+        detail="Ask about readable sources in this case. Without per-request cloud consent, the assistant returns matching source excerpts only."
+        action={<Badge tone={providerStatus?.configured ? "emerald" : "neutral"} dot>{providerStatus?.configured ? "Gemini configured" : "Local retrieval available"}</Badge>}
+      />
+
+      <Panel className="assistant-index-panel">
+        <div>
+          <p className="eyebrow">EVIDENCE INDEX</p>
+          <h3>Prepare case sources for retrieval</h3>
+          <p>Indexing preserves source text and stores a separate normalized search representation. Readable evidence is limited to 256 chunks per case.</p>
+          {indexResult && <small>{indexResult.chunks_indexed} chunk(s) · {indexResult.method.replaceAll("_", " ")} · {indexResult.embeddings_created} new embedding(s)</small>}
+        </div>
+        <button className="button button-quiet" onClick={() => onIndex(cloudConsent)} disabled={indexing}>
+          {indexing ? <span className="spinner" /> : <Icon name="refresh" size={16} />}
+          {indexing ? "Indexing..." : "Index evidence"}
+        </button>
+      </Panel>
+
+      <Panel className="assistant-chat-panel">
+        <div className="panel-heading">
+          <div><p className="eyebrow">SOURCE-BOUND Q&A</p><h3>{caseRecord.title || `Case C-${caseRecord.id}`}</h3></div>
+          <Badge tone="blue">C-{caseRecord.id}</Badge>
+        </div>
+        <div className="assistant-safety-note">
+          <Icon name="lock" size={16} />
+          <span>Case history is stored by the backend. A source citation is a traceability aid, not proof of truth, authorship, or identity.</span>
+        </div>
+        {historyError && <div className="assistant-error" role="alert">{historyError}</div>}
+        <div className="assistant-messages" aria-live="polite">
+          {loading && !messages.length && <div className="assistant-loading"><span className="spinner" /> Loading case conversation...</div>}
+          {!loading && !messages.length && <EmptyState icon="activity" title="No case questions yet" detail="Ask a question to retrieve relevant excerpts from this case's readable evidence." />}
+          {messages.map((message) => (
+            <article className={`assistant-message ${message.role === "user" ? "assistant-user-message" : ""}`} key={message.id}>
+              <div className="assistant-message-head">
+                <strong>{message.role === "user" ? "You" : "JobShield evidence assistant"}</strong>
+                {message.mode && <Badge tone={message.mode === "gemini_grounded" ? "violet" : "blue"}>{message.mode.replaceAll("_", " ")}</Badge>}
+                <time>{formatDate(message.created_at, { timeStyle: "short" })}</time>
+              </div>
+              <p className="assistant-message-content">{message.content}</p>
+              {message.citations?.length > 0 && (
+                <div className="assistant-citations">
+                  <span>Source excerpts</span>
+                  {message.citations.map((citation, index) => (
+                    <blockquote key={`${citation.evidence_id}-${index}`}>
+                      <button className="link-button" onClick={() => onOpenSource(citation.evidence_id)}>E-{citation.evidence_id} · {citation.source_label || "Source"}</button>
+                      <p>“{citation.quote}”</p>
+                    </blockquote>
+                  ))}
+                </div>
+              )}
+            </article>
+          ))}
+        </div>
+        <form className="assistant-compose" onSubmit={submitQuestion}>
+          <label className="field-label" htmlFor="case-assistant-question">Question about this case
+            <textarea id="case-assistant-question" value={question} onChange={(event) => setQuestion(event.target.value)} maxLength={2000} rows={3} placeholder="e.g. What salary is stated in the recruiter message?" />
+          </label>
+          <label className="consent-row assistant-consent">
+            <input type="checkbox" checked={cloudConsent} onChange={(event) => setCloudConsent(event.target.checked)} />
+            <span>For this action, allow sending the question and selected case excerpts to Google Gemini for embeddings and a grounded draft answer.</span>
+          </label>
+          <div className="assistant-compose-actions">
+            <small>{cloudConsent ? "Cloud consent applies to this request only." : "Local mode: no question or source text is sent to Gemini."}</small>
+            <button className="button button-primary" type="submit" disabled={busy || !question.trim()}>
+              {busy ? <span className="spinner" /> : <Icon name="arrow" size={16} />}
+              {busy ? "Searching case..." : "Ask about evidence"}
+            </button>
+          </div>
+        </form>
+      </Panel>
+    </div>
+  );
+}
+
+function MetricCard({ label, value, detail, tone = "cyan" }) {
+  return (
+    <Panel className="ai-metric-card">
+      <span className={`ai-metric-accent ${tone}`} />
+      <p>{label}</p>
+      <strong>{value}</strong>
+      <small>{detail}</small>
+    </Panel>
+  );
+}
+
+function formatMetric(value, suffix = "") {
+  if (value === null || value === undefined) return "Not measured";
+  return `${(value * 100).toFixed(1)}${suffix || "%"}`;
+}
+
+export function EvaluationPage({ metrics, loading, error, onRefresh }) {
+  const benchmark = metrics?.benchmark;
+  const runtime = metrics?.runtime;
+  const binary = benchmark?.binary_claim_metrics;
+  const languageRows = Object.entries(benchmark?.by_language || {});
+
+  return (
+    <div className="page-stack">
+      <SectionHeading
+        eyebrow="MEASURED WORKSPACE SIGNALS"
+        title="Evaluation & quality metrics"
+        detail="Benchmark results are computed from a small synthetic labeled set. Runtime values come from records in this backend; unavailable measures are identified."
+        action={<button className="button button-quiet" onClick={onRefresh} disabled={loading}><Icon name="refresh" size={16} /> Refresh metrics</button>}
+      />
+      {error && <div className="flash-message flash-error" role="alert"><Icon name="warning" size={17} />{error}</div>}
+      {loading && !metrics && <Panel><div className="assistant-loading"><span className="spinner" /> Computing metrics from stored records...</div></Panel>}
+      {metrics && (
+        <>
+          <Panel className="evaluation-benchmark-banner">
+            <div><p className="eyebrow">{benchmark.benchmark_id}</p><h3>Curated synthetic regression benchmark</h3><p>{benchmark.benchmark_type} · {benchmark.sample_count} examples · not a production accuracy estimate</p></div>
+            <Badge tone="amber">Small dataset</Badge>
+          </Panel>
+          <div className="ai-metrics-grid">
+            <MetricCard label="Claim precision" value={formatMetric(binary?.precision)} detail={`${binary?.false_positive ?? 0} false positives on this benchmark`} tone="violet" />
+            <MetricCard label="Claim recall" value={formatMetric(binary?.recall)} detail={`${binary?.false_negative ?? 0} missed positives on this benchmark`} tone="cyan" />
+            <MetricCard label="Claim F1" value={formatMetric(binary?.f1)} detail={`${binary?.true_positive ?? 0} true positives`} tone="emerald" />
+            <MetricCard label="Value exact match" value={formatMetric(benchmark.value_exact_match_accuracy)} detail="Role and normalized salary fields" tone="amber" />
+          </div>
+
+          <div className="ai-metrics-grid">
+            <MetricCard label="Cases / evidence" value={`${runtime.case_count} / ${runtime.evidence_count}`} detail="Persisted in this backend" />
+            <MetricCard label="Claims / comparisons" value={`${runtime.claim_count} / ${runtime.comparison_count}`} detail={`${runtime.gemini_claim_count} Gemini-proposed claims`} tone="violet" />
+            <MetricCard label="Assistant answers" value={runtime.assistant_answer_count} detail={`${runtime.retrieval_only_answer_count} retrieval-only fallback(s)`} tone="emerald" />
+            <MetricCard label="Exact citation rate" value={formatMetric(runtime.exact_citation_rate)} detail={`${runtime.citation_count} persisted source citation(s)`} tone="amber" />
+          </div>
+
+          <div className="evaluation-detail-grid">
+            <Panel className="panel-table">
+              <div className="panel-heading"><div><p className="eyebrow">LANGUAGE BREAKDOWN</p><h3>Synthetic benchmark by language</h3></div><Badge tone="neutral">{benchmark.language_detection_accuracy === undefined ? "—" : formatMetric(benchmark.language_detection_accuracy)}</Badge></div>
+              {languageRows.length ? <div className="comparison-table-wrap"><table className="data-table"><thead><tr><th>Language</th><th>Samples</th><th>Precision</th><th>Recall</th><th>F1</th></tr></thead><tbody>{languageRows.map(([language, row]) => <tr key={language}><td>{language}</td><td>{row.samples}</td><td>{formatMetric(row.precision)}</td><td>{formatMetric(row.recall)}</td><td>{formatMetric(row.f1)}</td></tr>)}</tbody></table></div> : <EmptyState title="No language breakdown" detail="The benchmark did not return per-language metrics." /> }
+            </Panel>
+            <Panel className="evaluation-limits-panel">
+              <p className="eyebrow">MEASUREMENT LIMITS</p>
+              <h3>What these metrics do not claim</h3>
+              <p>{benchmark.limitations}</p>
+              <div className="settings-line"><span>Hallucination rate</span><Badge tone="neutral">Not measured</Badge></div>
+              <p>{runtime.hallucination_metric_note}</p>
+              <div className="settings-line"><span>Reported model tokens</span><strong>{runtime.reported_model_tokens ?? "Unavailable from provider responses"}</strong></div>
+              <div className="settings-line"><span>Mean assistant latency</span><strong>{runtime.average_answer_latency_ms === null ? "No recorded answers" : `${runtime.average_answer_latency_ms} ms`}</strong></div>
+              <div className="settings-line"><span>Reference knowledge</span><Badge tone="amber">{metrics.reference_knowledge.status}</Badge></div>
+              <p>{metrics.reference_knowledge.message}</p>
+            </Panel>
+          </div>
+        </>
+      )}
     </div>
   );
 }

@@ -1,8 +1,10 @@
 ﻿from modules.screening import screen_job_message
 import hashlib
+import json
 import logging
 import os
 import re
+import time
 from fastapi.responses import FileResponse
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
 from reportlab.lib import colors
@@ -22,7 +24,8 @@ from pathlib import Path
 from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey
 
 from database.model import Evidence
-from pydantic import BaseModel, ValidationError
+import httpx
+from pydantic import BaseModel, Field, ValidationError
 from google.genai.errors import APIError
 from fastapi import FastAPI, Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -32,11 +35,21 @@ from database import model as models
 from services.file_vaildation import MAX_FILE_SIZE, validate_file
 from fastapi.middleware.cors import CORSMiddleware
 from modules.claim_drift import compare_claims, rank_next_verification
+from modules.ai_evaluation import evaluate_synthetic_benchmark
+from modules.case_rag import (
+    MAX_CASE_CHUNKS,
+    RAGLimitError,
+    ensure_case_index,
+    pending_embeddings,
+    retrieve_case_chunks,
+    store_embeddings,
+)
 from modules.gemini_extraction import (
     GeminiResponseError,
     extract_gemini_claims,
     keep_verifiable_quotes,
 )
+from modules.gemini_provider import GeminiProvider, provider_status
 app = FastAPI(
     title="JobShield AI",
     description="Recruitment Evidence Intelligence System",
@@ -95,6 +108,15 @@ class FeedbackRequest(BaseModel):
 
 class GeminiConsentRequest(BaseModel):
     confirm_cloud_processing: bool
+
+
+class AssistantIndexRequest(BaseModel):
+    confirm_cloud_processing: bool = False
+
+
+class AssistantChatRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+    confirm_cloud_processing: bool = False
 
 
 @app.get("/cases/{case_id}/report")
@@ -368,6 +390,441 @@ def health_check():
         "status": "healthy",
         "service": "JobShield AI Backend"
     }
+
+
+@app.get("/ai/status")
+def get_ai_status():
+    return provider_status()
+
+
+@app.get("/knowledge/status")
+def get_knowledge_status():
+    return {
+        "status": "unseeded",
+        "verified_reference_count": 0,
+        "domains": [],
+        "message": (
+            "No external reference sources are seeded. The case assistant uses "
+            "only evidence indexed in the selected case."
+        ),
+    }
+
+
+@app.get("/evaluation/metrics")
+def get_evaluation_metrics(db: Session = Depends(get_db)):
+    evidence_items = db.query(models.Evidence).all()
+    evidence_by_id = {str(item.id): item for item in evidence_items}
+    claims = db.query(models.Claim).all()
+    gemini_claims = [
+        claim for claim in claims
+        if claim.extraction_method == "gemini_structured"
+    ]
+    exact_gemini_quotes = sum(
+        1
+        for claim in gemini_claims
+        if (
+            evidence_by_id.get(str(claim.evidence_id))
+            and claim.raw_quote
+            and evidence_by_id[str(claim.evidence_id)].raw_text
+            and claim.raw_quote in evidence_by_id[str(claim.evidence_id)].raw_text
+        )
+    )
+
+    assistant_messages = db.query(models.AssistantMessage).filter(
+        models.AssistantMessage.role == "assistant",
+    ).all()
+    citations = [
+        citation
+        for message in assistant_messages
+        for citation in (json.loads(message.citations_json or "[]"))
+    ]
+    exact_citations = sum(
+        1
+        for citation in citations
+        if (
+            evidence_by_id.get(str(citation.get("evidence_id")))
+            and citation.get("quote")
+            and evidence_by_id[str(citation["evidence_id"])].raw_text
+            and citation["quote"] in evidence_by_id[
+                str(citation["evidence_id"])
+            ].raw_text
+        )
+    )
+    reported_tokens = [
+        message.token_count
+        for message in assistant_messages
+        if message.token_count is not None
+    ]
+    latencies = [
+        message.latency_ms
+        for message in assistant_messages
+        if message.latency_ms is not None
+    ]
+    comparison_count = db.query(models.ClaimComparison.id).count()
+    question_count = db.query(models.AssistantMessage.id).filter(
+        models.AssistantMessage.role == "user",
+    ).count()
+    retrieval_only_count = db.query(models.AssistantMessage.id).filter(
+        models.AssistantMessage.role == "assistant",
+        models.AssistantMessage.mode.in_([
+            "retrieval_only",
+            "no_relevant_evidence",
+            "citation_rejected_fallback",
+        ]),
+    ).count()
+
+    return {
+        "benchmark": evaluate_synthetic_benchmark(),
+        "runtime": {
+            "case_count": db.query(models.Case.id).count(),
+            "evidence_count": len(evidence_items),
+            "claim_count": len(claims),
+            "gemini_claim_count": len(gemini_claims),
+            "gemini_exact_quote_rate": (
+                round(exact_gemini_quotes / len(gemini_claims), 4)
+                if gemini_claims
+                else None
+            ),
+            "comparison_count": comparison_count,
+            "assistant_question_count": question_count,
+            "assistant_answer_count": len(assistant_messages),
+            "citation_count": len(citations),
+            "exact_citation_rate": (
+                round(exact_citations / len(citations), 4)
+                if citations
+                else None
+            ),
+            "retrieval_only_answer_count": retrieval_only_count,
+            "reported_model_tokens": sum(reported_tokens) if reported_tokens else None,
+            "token_report_count": len(reported_tokens),
+            "average_answer_latency_ms": (
+                round(sum(latencies) / len(latencies), 2)
+                if latencies
+                else None
+            ),
+            "hallucination_rate": None,
+            "hallucination_metric_note": (
+                "Not measured: this workspace has no adjudicated answer benchmark. "
+                "Exact source citations are measurable but do not prove every answer "
+                "statement is supported."
+            ),
+        },
+        "reference_knowledge": get_knowledge_status(),
+        "provider": provider_status(),
+    }
+
+
+def _assistant_message_payload(message):
+    return {
+        "id": message.id,
+        "role": message.role,
+        "content": message.content,
+        "mode": message.mode,
+        "citations": json.loads(message.citations_json or "[]"),
+        "token_count": message.token_count,
+        "latency_ms": message.latency_ms,
+        "created_at": message.created_at,
+    }
+
+
+def _retrieval_only_answer(hits):
+    lines = [
+        "This is a retrieval-only response, not an independent verification. "
+        "Relevant case evidence:",
+    ]
+    for hit in hits:
+        lines.append(
+            f"\nE-{hit['evidence_id']} · {hit['source_label']}\n"
+            f"“{hit['quote']}”"
+        )
+    return "\n".join(lines)
+
+
+@app.post("/cases/{case_id}/assistant/index")
+def index_case_evidence(
+    case_id: int,
+    request: AssistantIndexRequest,
+    db: Session = Depends(get_db),
+):
+    case = db.query(models.Case).filter(models.Case.id == case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Case not found")
+    api_key = os.getenv("GEMINI_API_KEY")
+    if request.confirm_cloud_processing and not api_key:
+        raise HTTPException(
+            status_code=503,
+            detail="Gemini is not configured; local lexical indexing is available.",
+        )
+
+    try:
+        chunks = ensure_case_index(db, case_id)
+    except RAGLimitError as error:
+        db.rollback()
+        raise HTTPException(status_code=413, detail=str(error)) from error
+
+    generated_embeddings = 0
+    token_counts = []
+    if request.confirm_cloud_processing and chunks:
+        chunks_to_embed = pending_embeddings(chunks)
+        if chunks_to_embed:
+            try:
+                with GeminiProvider(api_key or "") as provider:
+                    all_vectors = []
+                    for start in range(0, len(chunks_to_embed), 32):
+                        batch = chunks_to_embed[start:start + 32]
+                        vectors, token_count = provider.embed_texts(
+                            [chunk.text for chunk in batch],
+                            task_type="RETRIEVAL_DOCUMENT",
+                        )
+                        all_vectors.extend(vectors)
+                        if token_count is not None:
+                            token_counts.append(token_count)
+                store_embeddings(chunks_to_embed, all_vectors)
+                generated_embeddings = len(all_vectors)
+            except (
+                APIError,
+                GeminiResponseError,
+                httpx.TransportError,
+                TimeoutError,
+                ValueError,
+            ) as error:
+                db.rollback()
+                logger.warning("Assistant indexing failed: %s", type(error).__name__)
+                raise HTTPException(
+                    status_code=502,
+                    detail="Gemini indexing failed; no new embeddings were saved.",
+                ) from error
+
+    db.add(models.AuditEvent(
+        case_id=str(case_id),
+        event_type="assistant_evidence_indexed",
+        details=(
+            f"Indexed {len(chunks)} readable evidence chunks using "
+            f"{'consented Gemini embeddings' if request.confirm_cloud_processing else 'local lexical retrieval'}."
+        ),
+    ))
+    db.commit()
+    return {
+        "case_id": case_id,
+        "chunks_indexed": len(chunks),
+        "embeddings_created": generated_embeddings,
+        "method": (
+            "gemini_embeddings"
+            if request.confirm_cloud_processing
+            else "local_lexical"
+        ),
+        "reported_model_tokens": sum(token_counts) if token_counts else None,
+        "limit": MAX_CASE_CHUNKS,
+        "message": (
+            "No readable evidence text is available to index."
+            if not chunks
+            else "Case evidence index is ready."
+        ),
+    }
+
+
+@app.get("/cases/{case_id}/assistant/history")
+def get_case_assistant_history(
+    case_id: int,
+    db: Session = Depends(get_db),
+):
+    case = db.query(models.Case).filter(models.Case.id == case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Case not found")
+    messages = db.query(models.AssistantMessage).filter(
+        models.AssistantMessage.case_id == case_id,
+    ).order_by(models.AssistantMessage.id.desc()).limit(100).all()
+    messages.reverse()
+    return {
+        "case_id": case_id,
+        "messages": [_assistant_message_payload(message) for message in messages],
+    }
+
+
+@app.post("/cases/{case_id}/assistant/chat")
+def ask_case_assistant(
+    case_id: int,
+    request: AssistantChatRequest,
+    db: Session = Depends(get_db),
+):
+    case = db.query(models.Case).filter(models.Case.id == case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Case not found")
+    question = request.question.strip()
+    if not question:
+        raise HTTPException(status_code=422, detail="Question cannot be empty")
+
+    api_key = os.getenv("GEMINI_API_KEY")
+    if request.confirm_cloud_processing and not api_key:
+        raise HTTPException(
+            status_code=503,
+            detail="Gemini is not configured; unshared local retrieval remains available.",
+        )
+
+    started_at = time.perf_counter()
+    try:
+        chunks = ensure_case_index(db, case_id)
+    except RAGLimitError as error:
+        db.rollback()
+        raise HTTPException(status_code=413, detail=str(error)) from error
+
+    query_embedding = None
+    reported_tokens = []
+    hits = []
+    mode = "no_relevant_evidence"
+    if chunks and request.confirm_cloud_processing:
+        try:
+            with GeminiProvider(api_key or "") as provider:
+                chunks_to_embed = pending_embeddings(chunks)
+                if chunks_to_embed:
+                    all_vectors = []
+                    for start in range(0, len(chunks_to_embed), 32):
+                        batch = chunks_to_embed[start:start + 32]
+                        document_vectors, document_tokens = provider.embed_texts(
+                            [chunk.text for chunk in batch],
+                            task_type="RETRIEVAL_DOCUMENT",
+                        )
+                        all_vectors.extend(document_vectors)
+                        if document_tokens is not None:
+                            reported_tokens.append(document_tokens)
+                    store_embeddings(chunks_to_embed, all_vectors)
+                query_vectors, query_tokens = provider.embed_texts(
+                    [question],
+                    task_type="RETRIEVAL_QUERY",
+                )
+                query_embedding = query_vectors[0]
+                if query_tokens is not None:
+                    reported_tokens.append(query_tokens)
+                hits = retrieve_case_chunks(
+                    db,
+                    case_id,
+                    question,
+                    query_embedding=query_embedding,
+                )
+                if hits:
+                    passages = [
+                        {
+                            "evidence_id": hit["evidence_id"],
+                            "source_label": hit["source_label"],
+                            "text": hit["quote"],
+                        }
+                        for hit in hits
+                    ]
+                    generated, answer_tokens = provider.generate_grounded_answer(
+                        question=question,
+                        passages=passages,
+                    )
+                    if answer_tokens is not None:
+                        reported_tokens.append(answer_tokens)
+                    answer = generated.answer
+                    citations = []
+                    for proposed in generated.citations:
+                        for hit in hits:
+                            if (
+                                proposed.evidence_id == hit["evidence_id"]
+                                and proposed.quote in hit["quote"]
+                            ):
+                                citation = {
+                                    "evidence_id": proposed.evidence_id,
+                                    "source_label": hit["source_label"],
+                                    "quote": proposed.quote,
+                                }
+                                if citation not in citations:
+                                    citations.append(citation)
+                                break
+                    if citations:
+                        mode = "gemini_grounded"
+                    else:
+                        answer = _retrieval_only_answer(hits)
+                        citations = [
+                            {
+                                "evidence_id": hit["evidence_id"],
+                                "source_label": hit["source_label"],
+                                "quote": hit["quote"],
+                            }
+                            for hit in hits
+                        ]
+                        mode = "citation_rejected_fallback"
+                else:
+                    answer = (
+                        "No relevant passage was retrieved from readable evidence "
+                        "in this case. This is not an external verification."
+                    )
+                    citations = []
+        except (
+            APIError,
+            GeminiResponseError,
+            ValidationError,
+            httpx.TransportError,
+            TimeoutError,
+            ValueError,
+        ) as error:
+            db.rollback()
+            logger.warning("Case assistant request failed: %s", type(error).__name__)
+            raise HTTPException(
+                status_code=502,
+                detail="Gemini assistant request failed; no model answer was saved.",
+            ) from error
+    else:
+        hits = retrieve_case_chunks(db, case_id, question)
+        if hits:
+            answer = _retrieval_only_answer(hits)
+            citations = [
+                {
+                    "evidence_id": hit["evidence_id"],
+                    "source_label": hit["source_label"],
+                    "quote": hit["quote"],
+                }
+                for hit in hits
+            ]
+            mode = "retrieval_only"
+        else:
+            answer = (
+                "No relevant passage was retrieved from readable evidence "
+                "in this case. Add readable evidence or rephrase the question."
+            )
+            citations = []
+
+    latency_ms = round((time.perf_counter() - started_at) * 1000)
+    token_count = sum(reported_tokens) if reported_tokens else None
+    user_message = models.AssistantMessage(
+        case_id=case_id,
+        role="user",
+        content=question,
+    )
+    assistant_message = models.AssistantMessage(
+        case_id=case_id,
+        role="assistant",
+        content=answer,
+        mode=mode,
+        citations_json=json.dumps(citations, ensure_ascii=False),
+        token_count=token_count,
+        latency_ms=latency_ms,
+    )
+    db.add_all([user_message, assistant_message])
+    db.add(models.AuditEvent(
+        case_id=str(case_id),
+        event_type="case_assistant_answered",
+        details=(
+            f"Assistant used {mode}; retrieved {len(hits)} passage(s) from "
+            f"evidence IDs {sorted({hit['evidence_id'] for hit in hits})}."
+        ),
+    ))
+    db.commit()
+    db.refresh(user_message)
+    db.refresh(assistant_message)
+    return {
+        "case_id": case_id,
+        "answer": answer,
+        "mode": mode,
+        "citations": citations,
+        "retrieved_count": len(hits),
+        "latency_ms": latency_ms,
+        "reported_model_tokens": token_count,
+        "user_message": _assistant_message_payload(user_message),
+        "assistant_message": _assistant_message_payload(assistant_message),
+    }
+
 
 @app.post("/cases")
 def create_case(
@@ -917,7 +1374,14 @@ def gemini_extract_evidence(
             api_key,
             os.getenv("GEMINI_MODEL", "gemini-helium")
         )
-    except (APIError, GeminiResponseError, ValidationError) as error:
+    except (
+        APIError,
+        GeminiResponseError,
+        ValidationError,
+        httpx.TransportError,
+        TimeoutError,
+        ValueError,
+    ) as error:
         logger.warning("Gemini extraction failed: %s", type(error).__name__)
         raise HTTPException(
             status_code=502,

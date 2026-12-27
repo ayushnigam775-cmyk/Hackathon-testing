@@ -1,7 +1,9 @@
 import json
+import httpx
 from types import SimpleNamespace
 
 import modules.gemini_extraction as gemini_extraction
+import modules.gemini_provider as gemini_provider
 from modules.gemini_extraction import (
     GeminiClaimProposal,
     GeminiExtractionResponse,
@@ -75,3 +77,41 @@ def test_gemini_client_uses_structured_output_without_network(monkeypatch):
     assert calls["model"] == "test-model"
     assert calls["response_format"]["mime_type"] == "application/json"
     assert "Fictional evidence text." in calls["input"]
+
+
+def test_provider_uses_bounded_timeout_and_retries_transient_failures(monkeypatch):
+    calls = {"count": 0, "client_options": None}
+
+    def create(**kwargs):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise httpx.TimeoutException("temporary timeout")
+        return SimpleNamespace(output_text=json.dumps({"claims": []}))
+
+    client = SimpleNamespace(
+        interactions=SimpleNamespace(create=create),
+        close=lambda: None,
+    )
+
+    def client_factory(**kwargs):
+        calls["client_options"] = kwargs["http_options"]
+        return client
+
+    monkeypatch.setenv("GEMINI_TIMEOUT_SECONDS", "2")
+    monkeypatch.setattr(gemini_provider.time, "sleep", lambda _seconds: None)
+
+    with gemini_provider.GeminiProvider(
+        "test-only-placeholder",
+        client_factory=client_factory,
+    ) as provider:
+        response, token_count = provider.generate_structured(
+            model="test-model",
+            prompt="Use the supplied test content only.",
+            response_model=GeminiExtractionResponse,
+        )
+
+    assert response.claims == []
+    assert token_count is None
+    assert calls["count"] == 2
+    assert calls["client_options"].timeout == 2000
+    assert calls["client_options"].retry_options.attempts == 1

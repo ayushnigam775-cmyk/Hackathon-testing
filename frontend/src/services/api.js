@@ -35,6 +35,39 @@ export function getHealth() {
   return request("/health");
 }
 
+export function getAiStatus() {
+  return request("/ai/status");
+}
+
+export function getEvaluationMetrics() {
+  return request("/evaluation/metrics");
+}
+
+export function getAssistantHistory(caseId) {
+  return request(`/cases/${caseId}/assistant/history`);
+}
+
+export function indexCaseEvidence(caseId, confirmCloudProcessing = false) {
+  return request(`/cases/${caseId}/assistant/index`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      confirm_cloud_processing: confirmCloudProcessing,
+    }),
+  });
+}
+
+export function askCaseAssistant(caseId, question, confirmCloudProcessing = false) {
+  return request(`/cases/${caseId}/assistant/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      question,
+      confirm_cloud_processing: confirmCloudProcessing,
+    }),
+  });
+}
+
 export function getCases() {
   return request("/cases");
 }

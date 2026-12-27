@@ -2,11 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./App.css";
 import {
   addTextEvidence,
+  askCaseAssistant,
   compareCaseClaims,
   createCase,
   extractDeterministicClaims,
   extractGeminiEvidenceClaims,
   getApiBaseUrl,
+  getAiStatus,
+  getAssistantHistory,
   getCaseAuditEvents,
   getCaseClaims,
   getCaseFindings,
@@ -15,8 +18,10 @@ import {
   getCaseTimeline,
   getEvidenceSource,
   getHealth,
+  getEvaluationMetrics,
   getReportUrl,
   getCases,
+  indexCaseEvidence,
   importWhatsAppChat,
   reviewClaim,
   uploadEvidence,
@@ -25,9 +30,11 @@ import {
 } from "./services/api";
 import {
   ActivityPage,
+  AssistantPage,
   CaseExplorerPage,
   ClaimDriftPage,
   EvidencePage,
+  EvaluationPage,
   GraphPage,
   NewInvestigationPage,
   OverviewPage,
@@ -45,6 +52,7 @@ const navigation = [
   { section: "ANALYSIS", items: [
     { id: "evidence", label: "Evidence timeline", icon: "timeline" },
     { id: "drift", label: "Claim drift analysis", icon: "drift" },
+    { id: "assistant", label: "Case assistant", icon: "activity" },
     { id: "graph", label: "Scam intelligence graph", icon: "graph" },
   ] },
   { section: "RECORDS", items: [
@@ -52,6 +60,7 @@ const navigation = [
     { id: "activity", label: "Activity & audit log", icon: "activity" },
   ] },
   { section: "SYSTEM", items: [
+    { id: "evaluation", label: "Evaluation metrics", icon: "drift" },
     { id: "settings", label: "Settings", icon: "settings" },
   ] },
 ];
@@ -77,6 +86,15 @@ function App() {
   const [selectedCaseId, setSelectedCaseId] = useState(null);
   const [detail, setDetail] = useState(null);
   const [health, setHealth] = useState({ status: "checking", message: "Checking API..." });
+  const [aiStatus, setAiStatus] = useState(null);
+  const [evaluationMetrics, setEvaluationMetrics] = useState(null);
+  const [evaluationLoading, setEvaluationLoading] = useState(false);
+  const [evaluationError, setEvaluationError] = useState("");
+  const [assistantMessages, setAssistantMessages] = useState([]);
+  const [assistantLoading, setAssistantLoading] = useState(false);
+  const [assistantHistoryError, setAssistantHistoryError] = useState("");
+  const [assistantIndexResult, setAssistantIndexResult] = useState(null);
+  const [assistantIndexBusy, setAssistantIndexBusy] = useState(false);
   const [workspaceLoading, setWorkspaceLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
@@ -94,6 +112,7 @@ function App() {
   });
   const [sourcePanel, setSourcePanel] = useState(null);
   const detailRequest = useRef(0);
+  const assistantHistoryRequest = useRef(0);
 
   const checkBackend = useCallback(async () => {
     try {
@@ -104,6 +123,26 @@ function App() {
       });
     } catch (error) {
       setHealth({ status: "unavailable", message: error.message });
+    }
+  }, []);
+
+  const checkAiStatus = useCallback(async () => {
+    try {
+      setAiStatus(await getAiStatus());
+    } catch (error) {
+      setAiStatus({ configured: false, status_error: error.message });
+    }
+  }, []);
+
+  const loadEvaluation = useCallback(async () => {
+    setEvaluationLoading(true);
+    setEvaluationError("");
+    try {
+      setEvaluationMetrics(await getEvaluationMetrics());
+    } catch (error) {
+      setEvaluationError(error.message);
+    } finally {
+      setEvaluationLoading(false);
     }
   }, []);
 
@@ -206,7 +245,12 @@ function App() {
   useEffect(() => {
     let active = true;
     const bootstrap = async () => {
-      await Promise.all([checkBackend(), loadWorkspace()]);
+      await Promise.all([
+        checkBackend(),
+        checkAiStatus(),
+        loadWorkspace(),
+        loadEvaluation(),
+      ]);
     };
     bootstrap();
     const intervalId = window.setInterval(() => {
@@ -217,7 +261,7 @@ function App() {
       window.clearInterval(intervalId);
       detailRequest.current += 1;
     };
-  }, [checkBackend, loadWorkspace]);
+  }, [checkBackend, checkAiStatus, loadEvaluation, loadWorkspace]);
 
   useEffect(() => {
     function handleKeyboardShortcut(event) {
@@ -244,6 +288,37 @@ function App() {
     setComparisonState({ caseId: null, comparisons: null, recommendation: null });
     setCorrectionDrafts({});
   }, [selectedCaseId, loadCaseDetail]);
+
+  useEffect(() => {
+    const requestId = ++assistantHistoryRequest.current;
+    setAssistantMessages([]);
+    setAssistantHistoryError("");
+    setAssistantIndexResult(null);
+    if (!selectedCaseId) {
+      setAssistantLoading(false);
+      return undefined;
+    }
+    setAssistantLoading(true);
+    getAssistantHistory(selectedCaseId)
+      .then((response) => {
+        if (requestId === assistantHistoryRequest.current) {
+          setAssistantMessages(response.messages || []);
+        }
+      })
+      .catch((error) => {
+        if (requestId === assistantHistoryRequest.current) {
+          setAssistantHistoryError(error.message);
+        }
+      })
+      .finally(() => {
+        if (requestId === assistantHistoryRequest.current) {
+          setAssistantLoading(false);
+        }
+      });
+    return () => {
+      assistantHistoryRequest.current += 1;
+    };
+  }, [selectedCaseId]);
 
   const selectedCase = useMemo(
     () => cases.find((item) => Number(item.id) === Number(selectedCaseId)) || null,
@@ -478,6 +553,65 @@ function App() {
     }
   }
 
+  async function handleAssistantIndex(consentGranted) {
+    if (!selectedCaseId) {
+      setPageError("Select a case before indexing its evidence.");
+      return false;
+    }
+    setAssistantIndexBusy(true);
+    setPageError("");
+    setPageNotice("");
+    try {
+      const result = await indexCaseEvidence(selectedCaseId, consentGranted);
+      setAssistantIndexResult(result);
+      setPageNotice(
+        consentGranted
+          ? "Case evidence was indexed with consented Gemini embeddings."
+          : "Case evidence was indexed locally; no source text was sent to Gemini."
+      );
+      return true;
+    } catch (error) {
+      setPageError(error.message);
+      return false;
+    } finally {
+      setAssistantIndexBusy(false);
+    }
+  }
+
+  async function handleAssistantSend(question, consentGranted) {
+    if (!selectedCaseId) {
+      setPageError("Select a case before asking about its evidence.");
+      return false;
+    }
+    setActionBusy(true);
+    setPageError("");
+    setPageNotice("");
+    try {
+      const result = await askCaseAssistant(
+        selectedCaseId,
+        question,
+        consentGranted
+      );
+      setAssistantMessages((current) => [
+        ...current,
+        result.user_message,
+        result.assistant_message,
+      ]);
+      setPageNotice(
+        result.mode === "gemini_grounded"
+          ? "Gemini returned a draft answer with checked source quotations."
+          : "Case assistant returned retrieved evidence only; no external answer was generated."
+      );
+      await loadEvaluation();
+      return true;
+    } catch (error) {
+      setPageError(error.message);
+      return false;
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
   function handleGlobalSearch(event) {
     event.preventDefault();
     navigate("case-explorer");
@@ -504,7 +638,7 @@ function App() {
             <div className="nav-group" key={group.section}>
               <p className="nav-section-label">{group.section}</p>
               {group.items.map((item) => (
-                <button key={item.id} className={`nav-item ${activeView === item.id ? "active" : ""}`} onClick={() => navigate(item.id)} aria-current={activeView === item.id ? "page" : undefined}>
+                <button key={item.id} data-view={item.id} className={`nav-item ${activeView === item.id ? "active" : ""}`} onClick={() => navigate(item.id)} aria-current={activeView === item.id ? "page" : undefined}>
                   <Icon name={item.icon} size={17} /><span>{item.label}</span>{activeView === item.id && <i className="nav-active-dot" />}
                 </button>
               ))}
@@ -536,7 +670,7 @@ function App() {
           </div>
         </header>
 
-        <div className="content-area">
+        <div className="content-area" data-view={activeView}>
           {(pageError || pageNotice) && (
             <div className={`flash-message ${pageError ? "flash-error" : "flash-success"}`} role={pageError ? "alert" : "status"}>
               <Icon name={pageError ? "warning" : "check"} size={17} /><span>{pageError || pageNotice}</span>
@@ -549,10 +683,12 @@ function App() {
           {activeView === "case-explorer" && <CaseExplorerPage cases={cases} summaries={summaries} selectedCaseId={selectedCaseId} search={globalSearch} onSearch={setGlobalSearch} onSelectCase={(id) => setSelectedCaseId(Number(id))} onNavigate={navigate} onUpdateCase={handleUpdateCase} updatingCase={actionBusy} loading={workspaceLoading} />}
           {activeView === "evidence" && <EvidencePage caseRecord={selectedCase} detail={detail} loading={detailLoading} onAddText={handleTextEvidence} onUpload={handleFileUpload} onWhatsApp={handleWhatsAppImport} onOpenSource={handleOpenSource} onVerify={handleVerify} verification={verification} onGemini={handleGemini} busy={actionBusy} />}
           {activeView === "drift" && <ClaimDriftPage caseRecord={selectedCase} detail={detail} comparisons={pageComparisons} nextCheck={pageRecommendation} compareLoading={compareLoading} correctionDrafts={correctionDrafts} onCorrectionChange={(id, value) => setCorrectionDrafts((current) => ({ ...current, [id]: value }))} onReview={handleReview} onCompare={handleCompare} onOpenSource={handleOpenSource} />}
+          {activeView === "assistant" && <AssistantPage caseRecord={selectedCase} messages={assistantMessages} loading={assistantLoading} historyError={assistantHistoryError} busy={actionBusy} indexing={assistantIndexBusy} indexResult={assistantIndexResult} providerStatus={aiStatus} onIndex={handleAssistantIndex} onSend={handleAssistantSend} onOpenSource={handleOpenSource} />}
           {activeView === "graph" && <GraphPage caseRecord={selectedCase} detail={detail} onOpenSource={handleOpenSource} />}
           {activeView === "passport" && <PassportPage caseRecord={selectedCase} detail={detail} comparisons={pageComparisons} onOpenSource={handleOpenSource} reportUrl={selectedCase ? getReportUrl(selectedCase.id) : ""} />}
           {activeView === "activity" && <ActivityPage cases={cases} summaries={summaries} selectedCaseId={selectedCaseId} detail={detail} onSelectCase={(id) => setSelectedCaseId(id)} />}
-          {activeView === "settings" && <SettingsPage backendUrl={getApiBaseUrl()} health={health} onRefresh={checkBackend} loading={health.status === "checking"} />}
+          {activeView === "evaluation" && <EvaluationPage metrics={evaluationMetrics} loading={evaluationLoading} error={evaluationError} onRefresh={loadEvaluation} />}
+          {activeView === "settings" && <SettingsPage backendUrl={getApiBaseUrl()} health={health} aiStatus={aiStatus} onRefresh={() => Promise.all([checkBackend(), checkAiStatus()])} loading={health.status === "checking"} />}
         </div>
       </main>
 

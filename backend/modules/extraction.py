@@ -1,6 +1,8 @@
 
 import re
 
+from modules.nlp import normalize_text
+
 
 def extract_claims(message):
     original_message = message
@@ -39,12 +41,20 @@ def extract_claims(message):
         if company_name.lower() not in generic_names:
             claims["company_name"] = company_name
 
+    labeled_company = re.search(
+        r"\b(?:company|employer)\s*(?:name)?\s*[:=-]\s*([^,\n.;]+)",
+        original_message,
+        re.IGNORECASE,
+    )
+    if labeled_company:
+        claims["company_name"] = labeled_company.group(1).strip()
+
     # Extract salary
     salary = re.search(
-        r'(?:salary|ctc|stipend|compensation)\s*(?:is|of|:)?\s*'
+        r'(?:salary|ctc|stipend|compensation|vetan|tankhwa|tankha|वेतन|तनख्वाह|तनख़्वाह)\s*(?:is|of|:|है|का)?\s*'
         r'((?:(?:rs\.?|inr|₹)\s*)?\d[\d,]*(?:\.\d+)?\s*'
-        r'(?:lpa|lakhs?|lacs?|k|thousand|hazaar)?\s*'
-        r'(?:per month|/month|pm|monthly|per year|/year|yearly|annual)?)',
+        r'(?:lpa|lakhs?|lacs?|k|thousand|hazaar|हज़ार|हजार|लाख)?\s*'
+        r'(?:per month|/month|pm|monthly|per year|/year|yearly|annual|per mahina|mahina|mahine|महीने|मासिक|प्रति माह|प्रतिमाह|सालाना|प्रतिवर्ष)?)',
         message
     )
 
@@ -53,22 +63,22 @@ def extract_claims(message):
 
         salary_text = salary.group(1)
 
-        if any(term in salary_text for term in ("lpa", "per year", "/year", "yearly", "annual")):
+        if any(term in salary_text for term in ("lpa", "per year", "/year", "yearly", "annual", "सालाना", "प्रतिवर्ष")):
             claims["salary_period"] = "yearly"
 
-        elif "per month" in salary_text or "/month" in salary_text or "monthly" in salary_text or "pm" in salary_text:
+        elif any(term in salary_text for term in ("per month", "/month", "monthly", "pm", "mahina", "mahine", "महीने", "मासिक", "प्रति माह", "प्रतिमाह")):
             claims["salary_period"] = "monthly"
 
         amount_match = re.search(r'[\d,]+(?:\.\d+)?', salary_text)
 
         if amount_match:
-            amount = float(amount_match.group().replace(",", ""))
+            amount = float(normalize_text(amount_match.group()).replace(",", ""))
 
-            if "lpa" in salary_text:
+            if "lpa" in salary_text or "लाख" in salary_text:
                 amount = amount * 100000
             elif any(unit in salary_text for unit in ("lakh", "lac")):
                 amount = amount * 100000
-            elif any(unit in salary_text for unit in ("k", "hazaar", "thousand")):
+            elif any(unit in salary_text for unit in ("k", "hazaar", "thousand", "हज़ार", "हजार")):
                 amount = amount * 1000
 
             claims["salary_normalized"] = round(amount)
@@ -85,13 +95,31 @@ def extract_claims(message):
         "do not pay",
         "don't pay",
         "avoid paying",
+        "registration fee nahi",
+        "registration fee mat",
+        "registration charges nahi",
     )
 
-    registration_statements = re.split(r"(?<=[.!?;])\s+|\n+", message)
+    registration_statements = re.split(r"(?<=[.!?;।])\s+|\n+", message)
     for statement in registration_statements:
-        if "registration fee" not in statement and "registration charges" not in statement:
+        has_registration_fee = any(
+            phrase in statement
+            for phrase in (
+                "registration fee",
+                "registration charges",
+                "registration ke liye",
+                "registration karne ke liye",
+                "panjikaran shulk",
+                "पंजीकरण शुल्क",
+                "रजिस्ट्रेशन फीस",
+            )
+        )
+        if not has_registration_fee:
             continue
-        if not any(term in statement for term in negative_terms):
+        if not any(term in statement for term in negative_terms) and not re.search(
+            r"(?:nahi|mat|na)\s+(?:dena|do|bhejna)|नहीं\s+देना",
+            statement,
+        ):
             claims["registration_fee"] = True
             break
         if re.search(
@@ -124,7 +152,10 @@ def extract_claims(message):
     )
 
     has_application_fee = (
-        "application fee" in message or "application charges" in message
+        "application fee" in message
+        or "application charges" in message
+        or "aavedan shulk" in message
+        or "आवेदन शुल्क" in message
     )
 
     has_positive_payment = any(
@@ -136,7 +167,11 @@ def extract_claims(message):
     )
 
     if has_application_fee and (
-        has_positive_payment or not has_negative_statement
+        has_positive_payment
+        or (
+            not has_negative_statement
+            and not re.search(r"(?:nahi|mat)\s+(?:dena|do)|नहीं\s+देना", message)
+        )
     ):
         claims["application_fee"] = True
 
@@ -159,7 +194,10 @@ def extract_claims(message):
     )
 
     has_processing_fee = (
-        "processing fee" in message or "processing charges" in message
+        "processing fee" in message
+        or "processing charges" in message
+        or "prakriya shulk" in message
+        or "प्रोसेसिंग शुल्क" in message
     )
 
     has_positive_payment = any(
@@ -171,7 +209,11 @@ def extract_claims(message):
     )
 
     if has_processing_fee and (
-        has_positive_payment or not has_negative_statement
+        has_positive_payment
+        or (
+            not has_negative_statement
+            and not re.search(r"(?:nahi|mat)\s+(?:dena|do)|नहीं\s+देना", message)
+        )
     ):
         claims["processing_fee"] = True
 
@@ -186,8 +228,13 @@ def extract_claims(message):
     )
 
     if (
-        "security deposit" in message
+        (
+            "security deposit" in message
+            or "suraksha jama" in message
+            or "सिक्योरिटी डिपॉजिट" in message
+        )
         and not any(term in message for term in negative_security_terms)
+        and not re.search(r"(?:nahi|mat)\s+(?:dena|do)|नहीं\s+देना", message)
     ):
         claims["security_deposit"] = True
 
@@ -233,7 +280,14 @@ def extract_claims(message):
         "hyderabad",
         "chennai",
         "noida",
-        "gurgaon"
+        "gurgaon",
+        "भोपाल",
+        "इंदौर",
+        "दिल्ली",
+        "मुंबई",
+        "पुणे",
+        "जयपुर",
+        "लखनऊ",
     ]
 
     for location in locations:
@@ -243,22 +297,23 @@ def extract_claims(message):
 
     # Extract job role
     roles = {
-        "software engineer": ["software engineer", "software engineers"],
-        "data analyst": ["data analyst", "data analysts"],
-        "python developer": ["python developer", "python developers"],
-        "web developer": ["web developer", "web developers"],
+        "software engineer": ["software engineer", "software engineers", "सॉफ्टवेयर इंजीनियर"],
+        "data analyst": ["data analyst", "data analysts", "डेटा विश्लेषक"],
+        "python developer": ["python developer", "python developers", "पाइथन डेवलपर", "पायथन डेवलपर"],
+        "web developer": ["web developer", "web developers", "वेब डेवलपर"],
         "machine learning engineer": [
             "machine learning engineer",
             "machine learning engineers"
         ],
-        "hr executive": ["hr executive", "hr executives"],
+        "hr executive": ["hr executive", "hr executives", "एचआर एग्जीक्यूटिव"],
         "data entry operator": [
             "data entry operator",
-            "data entry operators"
+            "data entry operators",
+            "डेटा एंट्री ऑपरेटर",
         ],
-        "data scientist": ["data scientist", "data scientists"],
-        "ai engineer": ["ai engineer", "ai engineers"],
-        "java developer": ["java developer", "java developers"],
+        "data scientist": ["data scientist", "data scientists", "डेटा साइंटिस्ट"],
+        "ai engineer": ["ai engineer", "ai engineers", "एआई इंजीनियर"],
+        "java developer": ["java developer", "java developers", "जावा डेवलपर"],
         "full stack developer": [
             "full stack developer",
             "full stack developers"
@@ -266,7 +321,7 @@ def extract_claims(message):
         "cybersecurity analyst": [
             "cybersecurity analyst",
             "cybersecurity analysts"
-        ]
+        ],
     }
 
     for role, variations in roles.items():
@@ -280,7 +335,11 @@ def extract_claims(message):
         "immediate joining",
         "apply immediately",
         "limited vacancies",
-        "hurry up"
+        "hurry up",
+        "turant joining",
+        "jaldi apply",
+        "सीमित रिक्तियां",
+        "तुरंत जॉइनिंग",
     )
 
     claims["urgent_hiring"] = any(
@@ -293,7 +352,11 @@ def extract_claims(message):
         "guaranteed job",
         "job guaranteed",
         "confirmed selection",
-        "sure shot selection"
+        "sure shot selection",
+        "100% naukri guarantee",
+        "pakki naukri",
+        "नौकरी की गारंटी",
+        "पक्की नौकरी",
     )
 
     claims["guaranteed_job"] = any(

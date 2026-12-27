@@ -1,5 +1,14 @@
 
-from sqlalchemy import Column, Integer, String, Text, DateTime,ForeignKey
+from sqlalchemy import (
+    Column,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.sql import func
 from database.db import Base
 from datetime import datetime, timezone
@@ -95,5 +104,38 @@ class Feedback(Base):
     claim_id = Column(String)
     corrected_value = Column(String)
     comment = Column(Text)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class EvidenceChunk(Base):
+    __tablename__ = "evidence_chunks"
+    __table_args__ = (
+        UniqueConstraint("evidence_id", "chunk_index", name="uq_evidence_chunk"),
+        Index("ix_evidence_chunks_case_evidence", "case_id", "evidence_id"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    case_id = Column(Integer, ForeignKey("cases.id"), nullable=False)
+    evidence_id = Column(Integer, ForeignKey("evidence_items.id"), nullable=False)
+    chunk_index = Column(Integer, nullable=False)
+    source_label = Column(String, nullable=False)
+    text = Column(Text, nullable=False)
+    normalized_text = Column(Text, nullable=False)
+    embedding = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class AssistantMessage(Base):
+    __tablename__ = "assistant_messages"
+    __table_args__ = (Index("ix_assistant_messages_case_created", "case_id", "created_at"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    case_id = Column(Integer, ForeignKey("cases.id"), nullable=False)
+    role = Column(String, nullable=False)
+    content = Column(Text, nullable=False)
+    mode = Column(String, nullable=True)
+    citations_json = Column(Text, nullable=True)
+    token_count = Column(Integer, nullable=True)
+    latency_ms = Column(Integer, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 

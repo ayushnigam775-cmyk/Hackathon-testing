@@ -1,5 +1,6 @@
 from modules.extraction import extract_claims
 from modules.evaluation import evaluate_message, classify_risk
+from modules.nlp import detect_language
 
 
 def screen_job_message(message):
@@ -16,5 +17,6 @@ def screen_job_message(message):
     return {
         "claims": claims,
         "risk_score": score,
-        "risk_level": risk_level
+        "risk_level": risk_level,
+        "language": detect_language(message),
     }

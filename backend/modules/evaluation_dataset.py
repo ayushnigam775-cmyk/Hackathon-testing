@@ -1,0 +1,88 @@
+BENCHMARK_ID = "synthetic-recruitment-nlp-v1"
+
+BENCHMARK_CASES = [
+    {
+        "language": "en",
+        "text": "Python Developer role. Salary INR 50,000 per month. Pay a registration fee.",
+        "expected": {
+            "job_role": "python developer",
+            "salary_normalized": 50000,
+            "registration_fee": True,
+            "application_fee": False,
+            "processing_fee": False,
+            "security_deposit": False,
+            "urgent_hiring": False,
+            "guaranteed_job": False,
+        },
+    },
+    {
+        "language": "en",
+        "text": "Data Analyst role. No registration fee is required.",
+        "expected": {
+            "job_role": "data analyst",
+            "salary_normalized": None,
+            "registration_fee": False,
+            "application_fee": False,
+            "processing_fee": False,
+            "security_deposit": False,
+            "urgent_hiring": False,
+            "guaranteed_job": False,
+        },
+    },
+    {
+        "language": "hinglish",
+        "text": "Naukri ke liye 500 rupaye registration ke liye jama karo.",
+        "expected": {
+            "job_role": None,
+            "salary_normalized": None,
+            "registration_fee": True,
+            "application_fee": False,
+            "processing_fee": False,
+            "security_deposit": False,
+            "urgent_hiring": False,
+            "guaranteed_job": False,
+        },
+    },
+    {
+        "language": "hinglish",
+        "text": "Salary 50 hazaar per month for a Data Entry Operator.",
+        "expected": {
+            "job_role": "data entry operator",
+            "salary_normalized": 50000,
+            "registration_fee": False,
+            "application_fee": False,
+            "processing_fee": False,
+            "security_deposit": False,
+            "urgent_hiring": False,
+            "guaranteed_job": False,
+        },
+    },
+    {
+        "language": "hi",
+        "text": "वेतन ₹५०,००० प्रति माह। डेटा एंट्री ऑपरेटर की भर्ती।",
+        "expected": {
+            "job_role": "data entry operator",
+            "salary_normalized": 50000,
+            "registration_fee": False,
+            "application_fee": False,
+            "processing_fee": False,
+            "security_deposit": False,
+            "urgent_hiring": False,
+            "guaranteed_job": False,
+        },
+    },
+    {
+        "language": "hi",
+        "text": "पक्की नौकरी की गारंटी। तुरंत जॉइनिंग।",
+        "expected": {
+            "job_role": None,
+            "salary_normalized": None,
+            "registration_fee": False,
+            "application_fee": False,
+            "processing_fee": False,
+            "security_deposit": False,
+            "urgent_hiring": True,
+            "guaranteed_job": True,
+        },
+    },
+]

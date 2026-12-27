@@ -1,7 +1,7 @@
 :root {
   font-family: Inter, "Segoe UI", Arial, sans-serif;
-  color: #e8f0fb;
-  background: #070d18;
+  color: #f5f3eb;
+  background: #0a0f0c;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
@@ -46,11 +46,11 @@ button {
 }
 
 ::selection {
-  color: #f5fbff;
-  background: #146c82;
+  color: #fffdf5;
+  background: #34704b;
 }
 
 :focus-visible {
-  outline: 2px solid #45c8de;
+  outline: 2px solid #86d7a7;
   outline-offset: 3px;
 }
