@@ -4,10 +4,10 @@ import time
 from collections.abc import Callable
 from typing import TypeVar
 
-import httpx
-from google import genai
-from google.genai import errors, types
-from pydantic import BaseModel, Field
+import httpx  # pyright: ignore[reportMissingImports]
+from google import genai  # pyright: ignore[reportMissingImports]
+from google.genai import errors, types  # pyright: ignore[reportMissingImports]
+from pydantic import BaseModel, Field  # pyright: ignore[reportMissingImports]
 
 
 T = TypeVar("T", bound=BaseModel)

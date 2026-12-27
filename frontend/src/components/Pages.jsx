@@ -1032,7 +1032,7 @@ export function EvaluationPage({ metrics, loading, error, onRefresh }) {
               <p>{benchmark.limitations}</p>
               <div className="settings-line"><span>Hallucination rate</span><Badge tone="neutral">Not measured</Badge></div>
               <p>{runtime.hallucination_metric_note}</p>
-              <div className="settings-line"><span>Reported model tokens</span><strong>{runtime.reported_model_tokens ?? "Unavailable from provider responses"}</strong></div>
+              <div className="settings-line"><span>Reported assistant tokens</span><strong>{runtime.reported_assistant_tokens ?? "Unavailable from provider responses"}</strong></div>
               <div className="settings-line"><span>Mean assistant latency</span><strong>{runtime.average_answer_latency_ms === null ? "No recorded answers" : `${runtime.average_answer_latency_ms} ms`}</strong></div>
               <div className="settings-line"><span>Reference knowledge</span><Badge tone="amber">{metrics.reference_knowledge.status}</Badge></div>
               <p>{metrics.reference_knowledge.message}</p>

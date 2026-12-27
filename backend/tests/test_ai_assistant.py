@@ -98,6 +98,7 @@ def test_evaluation_metrics_are_computed_and_do_not_claim_hallucination_rate():
     assert data["benchmark"]["sample_count"] >= 6
     assert 0 <= data["benchmark"]["binary_claim_metrics"]["f1"] <= 1
     assert data["runtime"]["hallucination_rate"] is None
+    assert "reported_assistant_tokens" in data["runtime"]
 
 
 def test_unverifiable_model_citations_fall_back_to_source_excerpts(monkeypatch):

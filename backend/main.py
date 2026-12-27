@@ -495,8 +495,8 @@ def get_evaluation_metrics(db: Session = Depends(get_db)):
                 else None
             ),
             "retrieval_only_answer_count": retrieval_only_count,
-            "reported_model_tokens": sum(reported_tokens) if reported_tokens else None,
-            "token_report_count": len(reported_tokens),
+            "reported_assistant_tokens": sum(reported_tokens) if reported_tokens else None,
+            "assistant_token_report_count": len(reported_tokens),
             "average_answer_latency_ms": (
                 round(sum(latencies) / len(latencies), 2)
                 if latencies
